@@ -1,6 +1,6 @@
-# SmartTile — Day 1: Setup and Video Processing
+# SmartTile : Setup and Video Processing
 
-Day 1 implements:
+SmartTile Implements:
 - Video loading and metadata inspection.
 - Configurable frame extraction.
 - 4 × 4 tile generation (configurable grid).
@@ -77,6 +77,8 @@ SmartTile/
 ├── src/
 │   ├── video_loader.py
 │   ├── tile_generator.py
+│   ├── motion_analyzer.py
+│   ├── roi_selector.py
 │   └── main.py
 ├── experiments/
 ├── results/
@@ -84,7 +86,8 @@ SmartTile/
 │   ├── videos/
 │   └── graphs/
 ├── tests/
-│   └── test_day1.py
+│   ├── test_day1.py
+│   └── motion_analysis_test.py
 ├── requirements.txt
 └── README.md
 ```
@@ -94,3 +97,57 @@ SmartTile/
 - Ultralytics, Matplotlib, Pandas, and Streamlit are listed for later project days; Day 1 does not download YOLO weights or require a model.
 - Do not commit large input videos, extracted frames, or model weights.
 - This is the Day 1 implementation only. Motion scoring, adaptive ROI selection, YOLO inference, experiments, and dashboard functionality are planned for later days.
+
+
+# SmartTile : Motion Analysis and Adaptive ROI Selection
+
+Motion alayzer and adaptive ROI selection with frame differencing, per-tile motion scoring, top-K selection, and selected/rejected tile visualization.
+
+
+Put your traffic video at `data/input/traffic.mp4`.
+
+## Run
+
+```bash
+python -m src.main \
+    --video data/input/traffic.mp4 \
+    --interval 15 \
+    --max-frames 20 \
+```
+
+Change tile budget or threshold:
+
+```bash
+python -m src.main --top-k 6 --rows 4 --cols 4 --pixel-threshold 25
+```
+
+Options: `--video`, `--interval`, `--max-frames`, `--rows`, `--cols`, `--top-k`, `--pixel-threshold`, `--frame-dir`, `--output-dir`.
+
+## Outputs
+
+- Extracted frames: `data/frames/`
+- ROI overlays: `results/frames/`
+- Green = selected; red = rejected. Labels show tile ID and motion score.
+
+The first frame uses bootstrap mode and selects all tiles because there is no previous frame to compare. Subsequent frames select the top K tiles by motion score.
+
+## Tests
+
+```bash
+python -m pytest tests -v
+```
+
+## Motion score
+
+For each tile, the score is the fraction of pixels for which the absolute grayscale difference between consecutive sampled frames exceeds the configured pixel threshold. Scores range from 0 to 1. Gaussian blur is applied before differencing to reduce small pixel noise.
+
+## Limitations
+
+Motion is a proxy for relevance, not semantic understanding. Camera shake, shadows, weather, and lighting changes can cause false motion. YOLO inference, detection-quality evaluation, and transmission-size measurements are planned for Days 3 and 4.
+
+Before rerunning with a different video or sampling interval, clear stale frames and ROI outputs:
+
+```bash
+rm -f data/frames/*.jpg
+rm -f results/frames/*_roi.jpg
+```
