@@ -151,3 +151,84 @@ Before rerunning with a different video or sampling interval, clear stale frames
 rm -f data/frames/*.jpg
 rm -f results/frames/*_roi.jpg
 ```
+
+
+# SmartTile : YOLO Integration
+
+This is a Day 3 **patch** for your working Day 2 SmartTile repository. It adds/replaces:
+- `src/object_detector.py`
+- `src/main.py`
+- `tests/YOLO_integration_test.py`
+
+Keep the Day 1/Day 2 files (`video_loader.py`, `tile_generator.py`,
+`motion_analyzer.py`, `roi_selector.py`) and merge this patch into that project.
+
+## Install
+
+Activate your existing `.venv`, then:
+
+```bash
+pip install -r requirements.txt
+```
+
+Ensure `requirements.txt` includes `ultralytics`. The first model run may download
+`yolo11n.pt`; internet access is required unless the weights are already cached.
+
+## Run a short smoke test
+
+```bash
+python -m src.main --video data/input/traffic.mp4 --top-k 6 --max-frames 30
+```
+
+Run up to 150 frames:
+
+```bash
+python -m src.main --video data/input/traffic.mp4 --top-k 6 --max-frames 150
+```
+
+Run the complete video:
+
+```bash
+python -m src.main --video data/input/traffic.mp4 --top-k 6 --max-frames 0
+```
+
+Optional settings:
+
+```bash
+python -m src.main --video data/input/traffic.mp4 \
+  --model yolo11n.pt --confidence 0.25 --top-k 6 \
+  --rows 4 --cols 4 --pixel-threshold 25 --tile-margin 24 \
+  --max-frames 30
+```
+
+## Outputs
+
+- `results/videos/smarttile_full_frame_yolo.mp4`
+- `results/videos/smarttile_adaptive_tiles_yolo.mp4`
+- `results/day3_metrics.csv`
+
+The full-frame video runs YOLO on each complete frame. The adaptive video runs
+YOLO on the selected tile crops. Crop detections are translated back to the
+coordinates of the original frame. A small crop margin reduces clipping at tile
+boundaries, and class-aware non-maximum suppression removes duplicate boxes
+from overlapping tile crops.
+
+The first frame uses bootstrap mode and selects all tiles because no previous
+frame is available for motion comparison.
+
+## Tests
+
+```bash
+python -m pytest tests -v
+```
+
+The Day 3 tests validate coordinate translation and NMS without downloading
+YOLO model weights.
+
+## Important interpretation
+
+The adaptive approach is not guaranteed to be faster: it may call YOLO multiple
+times per frame, and tile crops may have less efficient inference overhead.
+Day 4 will compare actual processing times and detection retention. The CSV
+contains per-frame detection counts and timing measurements; it is not a
+ground-truth accuracy evaluation.

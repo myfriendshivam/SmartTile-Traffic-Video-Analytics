@@ -1,77 +1,146 @@
 import argparse
+import csv
 from pathlib import Path
+from time import perf_counter
+
 import cv2
-from src.video_loader import VideoLoader
 from src.tile_generator import TileGenerator
 from src.motion_analyzer import MotionAnalyzer
 from src.roi_selector import ROISelector
+from src.object_detector import ObjectDetector, draw_detections
 
-def visualize_selection(frame, tiles, scores, selected_ids):
-    output = frame.copy()
-    selected_ids = set(selected_ids)
-    for tile in tiles:
-        tid = int(tile["tile_id"])
-        x1,y1,x2,y2 = tile["x1"],tile["y1"],tile["x2"],tile["y2"]
-        color = (0,200,0) if tid in selected_ids else (0,0,255)
-        cv2.rectangle(output,(x1,y1),(x2-1,y2-1),color,3)
-        cv2.putText(output,f"T{tid}: {scores.get(tid,0.0):.3f}",(x1+8,y1+24),
-                    cv2.FONT_HERSHEY_SIMPLEX,0.65,color,2,cv2.LINE_AA)
-    return output
+
+def make_writer(path, fps, width, height):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"),
+                             fps, (width, height))
+    if not writer.isOpened():
+        writer.release()
+        raise RuntimeError(f"Could not create output video: {path}")
+    return writer
+
 
 def main():
-    parser=argparse.ArgumentParser(description="SmartTile Day 2: motion-based ROI selection")
-    parser.add_argument("--video",default="data/input/traffic.mp4")
-    parser.add_argument("--interval",type=int,default=15)
-    parser.add_argument("--max-frames",type=int,default=20)
-    parser.add_argument("--rows",type=int,default=4)
-    parser.add_argument("--cols",type=int,default=4)
-    parser.add_argument("--top-k",type=int,default=6)
-    parser.add_argument("--pixel-threshold",type=int,default=25)
-    parser.add_argument("--frame-dir",default="data/frames")
-    parser.add_argument("--output-dir",default="results/frames")
-    args=parser.parse_args()
-    if args.top_k < 1 or args.top_k > args.rows*args.cols:
-        parser.error("--top-k must be between 1 and rows * cols")
-    frame_dir, output_dir = Path(args.frame_dir), Path(args.output_dir)
-    frame_dir.mkdir(parents=True,exist_ok=True); output_dir.mkdir(parents=True,exist_ok=True)
+    parser = argparse.ArgumentParser(description="SmartTile Day 3 YOLO integration")
+    parser.add_argument("--video", default="data/input/traffic.mp4")
+    parser.add_argument("--model", default="yolo11n.pt")
+    parser.add_argument("--confidence", type=float, default=0.25)
+    parser.add_argument("--top-k", type=int, default=6)
+    parser.add_argument("--rows", type=int, default=4)
+    parser.add_argument("--cols", type=int, default=4)
+    parser.add_argument("--pixel-threshold", type=int, default=25)
+    parser.add_argument("--tile-margin", type=int, default=24)
+    parser.add_argument("--max-frames", type=int, default=150,
+                        help="Maximum frames; 0 means entire video")
+    parser.add_argument("--device", default=None, help="Optional: cpu or 0")
+    parser.add_argument("--output-dir", default="results/videos")
+    parser.add_argument("--metrics", default="results/day3_metrics.csv")
+    args = parser.parse_args()
 
-    print("\n========== SMARTTILE ==========\nDAY 2: MOTION ANALYSIS AND ADAPTIVE ROI SELECTION\n")
-    with VideoLoader(args.video) as loader:
-        for key,value in loader.get_metadata().items(): print(f"{key}: {value}")
-        extracted=loader.extract_frames(frame_dir,args.interval,args.max_frames)
-    print(f"\nFrames extracted: {extracted}")
+    if args.rows < 1 or args.cols < 1:
+        parser.error("--rows and --cols must be positive")
+    if not 1 <= args.top_k <= args.rows * args.cols:
+        parser.error("--top-k must be between 1 and rows*cols")
+    if args.max_frames < 0 or args.tile_margin < 0:
+        parser.error("--max-frames and --tile-margin cannot be negative")
 
-    paths=sorted(frame_dir.glob("*.jpg"))
-    if not paths: raise RuntimeError("No frames found. Check input video.")
-    generator=TileGenerator(args.rows,args.cols)
-    analyzer=MotionAnalyzer(pixel_threshold=args.pixel_threshold)
-    selector=ROISelector(top_k=args.top_k)
-    previous=None
-    total=args.rows*args.cols
+    video = Path(args.video)
+    if not video.is_file():
+        raise FileNotFoundError(f"Video not found: {video}")
+    cap = cv2.VideoCapture(str(video))
+    if not cap.isOpened():
+        raise ValueError(f"Could not open video: {video}")
 
-    for path in paths:
-        frame=cv2.imread(str(path))
-        if frame is None:
-            print(f"Skipping unreadable image: {path}"); continue
-        tiles=generator.generate_tiles(frame)
-        if previous is None:
-            scores={t["tile_id"]:0.0 for t in tiles}
-            selected,rejected,_=selector.select_all(tiles)
-            mode="BOOTSTRAP"
-        else:
-            scores=analyzer.calculate_scores(previous,frame,tiles)
-            selected,rejected,_=selector.select(tiles,scores)
-            mode="ADAPTIVE"
-        selected_ids=[t["tile_id"] for t in selected]
-        visual=visualize_selection(frame,tiles,scores,selected_ids)
-        out=output_dir/f"{path.stem}_roi.jpg"
-        if not cv2.imwrite(str(out),visual): raise IOError(f"Could not save {out}")
-        chosen=[round(scores[i],4) for i in selected_ids]
-        print(f"{path.name}: mode={mode}, selected={len(selected)}/{total}, "
-              f"rejected={len(rejected)}, selected_ids={selected_ids}, scores={chosen}")
-        previous=frame
-    print(f"\nDay 2 completed. Visualizations: {output_dir}")
-    print("Green = selected; red = rejected.")
+    fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    outdir = Path(args.output_dir)
+    full_path = outdir / "smarttile_full_frame_yolo.mp4"
+    roi_path = outdir / "smarttile_adaptive_tiles_yolo.mp4"
+    full_writer = make_writer(full_path, fps, width, height)
+    roi_writer = make_writer(roi_path, fps, width, height)
 
-if __name__=="__main__":
+    rows = []
+    try:
+        print(f"Loading {args.model}; first run may download its weights.")
+        detector = ObjectDetector(args.model, args.confidence, args.device)
+        tiler = TileGenerator(args.rows, args.cols)
+        motion = MotionAnalyzer(args.pixel_threshold)
+        selector = ROISelector(args.top_k)
+        previous = None
+        frame_index = 0
+        while True:
+            ok, frame = cap.read()
+            if not ok or (args.max_frames and frame_index >= args.max_frames):
+                break
+
+            tiles = tiler.generate_tiles(frame)
+
+            start = perf_counter()
+            full_dets = detector.detect(frame)
+            full_seconds = perf_counter() - start
+
+            start = perf_counter()
+            if previous is None:
+                selected, rejected, _ = selector.select_all(tiles)
+                mode = "BOOTSTRAP_ALL_TILES"
+            else:
+                scores = motion.calculate_scores(previous, frame, tiles)
+                selected, rejected, _ = selector.select(tiles, scores)
+                mode = "ADAPTIVE_TOP_K"
+            roi_dets = detector.detect_selected_tiles(
+                frame, selected, margin=args.tile_margin
+            )
+            roi_seconds = perf_counter() - start
+
+            full_writer.write(draw_detections(frame, full_dets, (0, 255, 0)))
+            roi_frame = draw_detections(frame, roi_dets, (255, 180, 0))
+            cv2.putText(roi_frame,
+                        f"{mode} | tiles {len(selected)}/{len(tiles)} | dets {len(roi_dets)}",
+                        (12, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.65,
+                        (255, 180, 0), 2, cv2.LINE_AA)
+            roi_writer.write(roi_frame)
+
+            rows.append({
+                "frame_index": frame_index,
+                "mode": mode,
+                "selected_tiles": len(selected),
+                "total_tiles": len(tiles),
+                "full_frame_detections": len(full_dets),
+                "adaptive_tile_detections": len(roi_dets),
+                "full_frame_inference_seconds": round(full_seconds, 6),
+                "adaptive_pipeline_seconds": round(roi_seconds, 6),
+            })
+            if frame_index % 10 == 0:
+                print(f"Frame {frame_index}: full={len(full_dets)}, "
+                      f"adaptive={len(roi_dets)}, tiles={len(selected)}/{len(tiles)}")
+            previous = frame
+            frame_index += 1
+    finally:
+        cap.release()
+        full_writer.release()
+        roi_writer.release()
+
+    metrics_path = Path(args.metrics)
+    metrics_path.parent.mkdir(parents=True, exist_ok=True)
+    if rows:
+        with metrics_path.open("w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+            writer.writeheader()
+            writer.writerows(rows)
+
+    print("\\nDAY 3 COMPLETE")
+    print(f"Frames processed: {len(rows)}")
+    print(f"Full-frame video: {full_path}")
+    print(f"Adaptive-tile video: {roi_path}")
+    print(f"Metrics CSV: {metrics_path}")
+    if rows:
+        print(f"Average full-frame time: "
+              f"{sum(r['full_frame_inference_seconds'] for r in rows)/len(rows):.4f}s")
+        print(f"Average adaptive time: "
+              f"{sum(r['adaptive_pipeline_seconds'] for r in rows)/len(rows):.4f}s")
+    print("Adaptive mode may not be faster; compare measured timings on your hardware.")
+
+
+if __name__ == "__main__":
     main()

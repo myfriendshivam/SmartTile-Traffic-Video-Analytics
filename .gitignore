@@ -17,3 +17,4 @@ results/videos/*
 results/graphs/*
 !results/graphs/
 results/metrics.csv
+yolo11n.pt
