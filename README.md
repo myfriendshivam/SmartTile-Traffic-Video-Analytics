@@ -232,3 +232,83 @@ times per frame, and tile crops may have less efficient inference overhead.
 Day 4 will compare actual processing times and detection retention. The CSV
 contains per-frame detection counts and timing measurements; it is not a
 ground-truth accuracy evaluation.
+
+
+# SmartTile : Experiments and Evaluation
+
+This is an **integration patch**, not a replacement for your Day 1–3 project.
+Keep your existing `src/object_detector.py`, `src/main.py`, video modules, input video,
+and earlier tests. Add the new `src/` and `tests/` files from this ZIP.
+
+## Baselines
+1. **full_frame** — YOLO runs once on the complete frame.
+2. **uniform_tiles** — YOLO runs on a fixed K spatially distributed tiles.
+3. **adaptive_roi** — YOLO runs on the K tiles with highest frame-difference motion scores.
+   The first adaptive frame bootstraps with all tiles because there is no previous frame.
+
+## Environment setup (Codespaces)
+```bash
+source .venv/bin/activate
+pip uninstall -y opencv-python
+pip install opencv-python-headless ultralytics numpy matplotlib pytest
+```
+If `requirements.txt` lists `opencv-python`, replace that line with `opencv-python-headless`.
+Do not install both OpenCV distributions in the same environment.
+
+## Run smoke test (10 frames)
+```bash
+python -m src.run --video data/input/traffic.mp4 --top-k 6 --max-frames 10
+```
+
+## Run 150 frames
+```bash
+python -m src.run --video data/input/traffic.mp4 --top-k 6 --max-frames 150
+```
+
+## Run entire video
+```bash
+python -m src.run --video data/input/traffic.mp4 --top-k 6 --max-frames 0
+```
+
+## Ground-truth annotations (required for true recall)
+Create `data/annotations.csv` with these exact columns:
+```csv
+frame_index,x1,y1,x2,y2,class_name
+0,100,200,180,280,car
+0,300,120,360,220,motorcycle
+15,90,190,170,270,bus
+```
+Frame indices are zero-based decoded-video frame indices. Coordinates are pixels in the original
+full-size frame. Use one row per object, and annotate **all** objects in every frame you label.
+Use class names matching YOLO labels (e.g. car, bus, truck, person, motorcycle).
+
+Run:
+```bash
+python -m src.run --video data/input/traffic.mp4 --annotations data/annotations.csv --top-k 6 --max-frames 0
+```
+The example CSV rows are placeholders: replace them with actual manually verified annotations.
+Without annotations, recall remains blank; detection count is not recall.
+
+## Outputs under results/day4/
+- `per_frame_metrics.csv`
+- `summary.csv`
+- `data_reduction.png`
+- `latency.png`
+- `fps.png`
+- `recall.png` (only if annotations supplied)
+
+Data reduction counts pixels sent to YOLO; tile margins are included, and overlapping crop areas
+may be counted more than once. Full-frame data reduction is 0%. Latency measures detector calls
+for each frame, not full end-to-end decode time. FPS is processed frames divided by accumulated
+per-frame inference time.
+
+## Tests
+```bash
+python -m pytest tests -v
+```
+Tests do not load YOLO weights.
+
+## Interpretation
+Do not assume adaptive tiles are faster: multiple crop-level YOLO calls can increase latency.
+Motion selection may miss stationary objects. If you compare adaptive detections to full-frame
+detections without annotations, call it *detection retention*, not ground-truth recall.

@@ -1,0 +1,4 @@
+frame_index,x1,y1,x2,y2,class_name
+0,100,200,180,280,car
+0,300,120,360,220,motorcycle
+15,90,190,170,270,bus
