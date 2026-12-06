@@ -17,3 +17,10 @@ results/videos/*
 results/graphs/*
 !results/graphs/
 results/metrics.csv
+results/data_reduction.png
+results/fps.png
+results/latency.png
+results/recall.png
+results/per_frame_metrics.csv
+results/summary.csv
+yolo11n.pt
